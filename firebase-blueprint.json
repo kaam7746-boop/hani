@@ -1,0 +1,144 @@
+{
+  "entities": {
+    "School": {
+      "title": "School",
+      "description": "School entity details in AlHadd District",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier of the school" },
+        "name": { "type": "string", "description": "Full school name" },
+        "type": { "type": "string", "enum": ["basic", "secondary", "combined"], "description": "Type of educational stage" },
+        "district": { "type": "string", "description": "Educational district name, default: الحد" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["id", "name", "type", "district", "createdAt"]
+    },
+    "StaffingReport": {
+      "title": "Staffing Report",
+      "description": "Staffing and teachers force structure report for a school",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "employeeProfile": { "type": "object" },
+        "adminStructure": { "type": "object" },
+        "educationalStructure": { "type": "object" }
+      },
+      "required": ["id", "schoolId", "academicYear", "updatedAt", "employeeProfile", "adminStructure", "educationalStructure"]
+    },
+    "StaffingReportArchive": {
+      "title": "Staffing Report Archive",
+      "description": "Historical copy of a school staffing report",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reportId": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "schoolName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "archivedAt": { "type": "string", "format": "date-time" },
+        "employeeProfile": { "type": "object" },
+        "adminStructure": { "type": "object" },
+        "educationalStructure": { "type": "object" }
+      },
+      "required": ["id", "reportId", "schoolId", "schoolName", "academicYear", "archivedAt", "employeeProfile", "adminStructure", "educationalStructure"]
+    },
+    "MonthlyStudentReport": {
+      "title": "Monthly Student Report",
+      "description": "Monthly report detailing movements, ingress, and dropouts of students per age brackets",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "schoolName": { "type": "string" },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "monthName": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "data": { "type": "object" },
+        "isLocked": { "type": "boolean" }
+      },
+      "required": ["id", "schoolId", "schoolName", "year", "month", "monthName", "academicYear", "createdAt", "data", "isLocked"]
+    },
+    "SchoolLogin": {
+      "title": "School Login",
+      "description": "Login accounts for schools or education supervisors",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "phone": { "type": "string" },
+        "username": { "type": "string" },
+        "password": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "accountType": { "type": "string", "enum": ["school", "supervisor"] },
+        "permissions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "role", "phone", "username", "password", "createdAt"]
+    },
+    "SMSMessage": {
+      "title": "SMS Message",
+      "description": "Communications and messages sent by department to schools",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderName": { "type": "string" },
+        "receiverPhone": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "receiverSchoolName": { "type": "string" },
+        "content": { "type": "string" },
+        "status": { "type": "string", "enum": ["sent", "failed", "delivered"] },
+        "sentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderName", "receiverPhone", "receiverSchoolName", "content", "status", "sentAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Office or School unified operator user details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["مكتب التربية", "مدرسة"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/schools/{schoolId}": {
+      "schema": "School",
+      "description": "The collection of registered schools in AlHadd"
+    },
+    "/staffingReports/{reportId}": {
+      "schema": "StaffingReport",
+      "description": "Staffing and teacher force structure reports keyed by unique report ID"
+    },
+    "/staffingArchives/{archiveId}": {
+      "schema": "StaffingReportArchive",
+      "description": "List of all historical archived reports"
+    },
+    "/studentReports/{reportId}": {
+      "schema": "MonthlyStudentReport",
+      "description": "Monthly grade-band student body movement and count states"
+    },
+    "/schoolLogins/{loginId}": {
+      "schema": "SchoolLogin",
+      "description": "Operator credentials list for each school login"
+    },
+    "/smsMessages/{messageId}": {
+      "schema": "SMSMessage",
+      "description": "Dispatched educational sms notification logs"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile with system permissions roles"
+    }
+  }
+}

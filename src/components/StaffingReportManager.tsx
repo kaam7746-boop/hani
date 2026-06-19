@@ -69,6 +69,7 @@ export default function StaffingReportManager({
 
   // حالات نجاح الحفظ
   const [successMsg, setSuccessMsg] = useState('');
+  const [modalError, setModalError] = useState('');
   
   // حالة استعراض كشف من الأرشيف التاريخي (للقراءة فقط)
   const [viewingArchive, setViewingArchive] = useState<StaffingReportArchive | null>(null);
@@ -168,14 +169,62 @@ export default function StaffingReportManager({
   const handleSaveCoreTeacher = (e: React.FormEvent) => {
     e.preventDefault();
     if (!coreName.trim()) return;
+    setModalError('');
+
+    const targetJobId = coreJobId.trim();
+    const targetNationalId = coreNationalId.trim();
+    const targetFinancialId = coreFinancialId.trim();
+
+    // 1. التحقق من التكرار محلياً في القائمة المفتوحة الحالية لمنع التعديل بنفس الخيارات لشخص آخر
+    const dupJobLocal = coreTeachers.some(t => t.id !== editingCoreId && t.jobId === targetJobId);
+    if (dupJobLocal) {
+      setModalError('خطأ قيد فريد (Unique Constraint): الرقم الوظيفي مدخل مسبقاً لمعلم آخر في هذه المدرسة.');
+      return;
+    }
+    const dupNationalLocal = coreTeachers.some(t => t.id !== editingCoreId && t.nationalId === targetNationalId);
+    const dupNationalVolLocal = volunteerTeachers.some(t => t.nationalId === targetNationalId);
+    if (dupNationalLocal || dupNationalVolLocal) {
+      setModalError('خطأ قيد فريد (Unique Constraint): الرقم الوطني مدخل مسبقاً لمعلم أو متطوع آخر في هذه المدرسة.');
+      return;
+    }
+    const dupFinancialLocal = coreTeachers.some(t => t.id !== editingCoreId && t.financialId === targetFinancialId);
+    if (dupFinancialLocal) {
+      setModalError('خطأ قيد فريد (Unique Constraint): الرقم المالي مدخل مسبقاً لمعلم آخر في هذه المدرسة.');
+      return;
+    }
+
+    // 2. التحقق من التكرار عبر كافة مدارس مديرية الحد الملقحة بقواعد البيانات لمنع الازدواج
+    const allReports = db.getStaffingReports();
+    for (const report of allReports) {
+      if (report.schoolId === activeSchoolId) continue; // تخطي مدرستنا لأننا نقارن محلياً فوق
+
+      const dupJob = report.educationalStructure.coreTeachers?.some(t => t.jobId === targetJobId);
+      if (dupJob) {
+        setModalError(`خطأ قيود فريدة (Unique Constraint): الرقم الوظيفي (${targetJobId}) مسجل ومحجوز مسبقاً لموظف في مدرسة أخرى بالمديرية.`);
+        return;
+      }
+
+      const dupNational = report.educationalStructure.coreTeachers?.some(t => t.nationalId === targetNationalId);
+      const dupNationalVol = report.educationalStructure.volunteerTeachers?.some(t => t.nationalId === targetNationalId);
+      if (dupNational || dupNationalVol) {
+        setModalError(`خطأ قيود فريدة (Unique Constraint): الرقم الوطني (${targetNationalId}) مسجل مسبقاً لموظف أو متطوع في مدرسة أخرى بالمديرية.`);
+        return;
+      }
+
+      const dupFinancial = report.educationalStructure.coreTeachers?.some(t => t.financialId === targetFinancialId);
+      if (dupFinancial) {
+        setModalError(`خطأ قيود فريدة (Unique Constraint): الرقم المالي (${targetFinancialId}) مسجل وصرف مالي لموظف في مدرسة أخرى بالمديرية.`);
+        return;
+      }
+    }
 
     if (editingCoreId) {
       const updated = coreTeachers.map(t => t.id === editingCoreId ? {
         id: editingCoreId,
         name: coreName.trim(),
-        jobId: coreJobId.trim(),
-        nationalId: coreNationalId.trim(),
-        financialId: coreFinancialId.trim(),
+        jobId: targetJobId,
+        nationalId: targetNationalId,
+        financialId: targetFinancialId,
         qualification: coreQual.trim(),
         specialization: coreSpec.trim(),
         graduationYear: coreGradYear.trim(),
@@ -188,9 +237,9 @@ export default function StaffingReportManager({
       const newTeacher: CoreTeacher = {
         id: `t-${Date.now()}`,
         name: coreName.trim(),
-        jobId: coreJobId.trim(),
-        nationalId: coreNationalId.trim(),
-        financialId: coreFinancialId.trim(),
+        jobId: targetJobId,
+        nationalId: targetNationalId,
+        financialId: targetFinancialId,
         qualification: coreQual.trim(),
         specialization: coreSpec.trim(),
         graduationYear: coreGradYear.trim(),
@@ -217,6 +266,7 @@ export default function StaffingReportManager({
   };
 
   const handleEditCoreClick = (teacher: CoreTeacher) => {
+    setModalError('');
     setEditingCoreId(teacher.id);
     setCoreName(teacher.name);
     setCoreJobId(teacher.jobId);
@@ -240,12 +290,36 @@ export default function StaffingReportManager({
   const handleSaveVolTeacher = (e: React.FormEvent) => {
     e.preventDefault();
     if (!volName.trim()) return;
+    setModalError('');
+
+    const targetNationalId = volNationalId.trim();
+
+    // 1. التحقق من الرقم الوطني محلياً لمنع التكرار مع المعلمين الآخرين (الأساسيين أو المتطوعين) في نفس المدرسة
+    const dupVolLocal = volunteerTeachers.some(t => t.id !== editingVolId && t.nationalId === targetNationalId);
+    const dupCoreLocal = coreTeachers.some(t => t.nationalId === targetNationalId);
+    if (dupVolLocal || dupCoreLocal) {
+      setModalError('خطأ قيد فريد (Unique Constraint): الرقم الوطني مدخل مسبقاً لمعلم أو متطوع آخر في هذه المدرسة.');
+      return;
+    }
+
+    // 2. التحقق من الرقم الوطني لجميع مدارس مديرية الحد في النظام منعا للتطوع المزدوج أو التزوير بالشخصية
+    const allReports = db.getStaffingReports();
+    for (const report of allReports) {
+      if (report.schoolId === activeSchoolId) continue;
+
+      const dupNational = report.educationalStructure.coreTeachers?.some(t => t.nationalId === targetNationalId);
+      const dupNationalVol = report.educationalStructure.volunteerTeachers?.some(t => t.nationalId === targetNationalId);
+      if (dupNational || dupNationalVol) {
+        setModalError(`خطأ قيود فريدة (Unique Constraint): الرقم الوطني الشخصي (${targetNationalId}) مسجل مسبقاً لموظف أو متطوع لمصلحة مدرسة أخرى بالمديرية.`);
+        return;
+      }
+    }
 
     if (editingVolId) {
       const updated = volunteerTeachers.map(t => t.id === editingVolId ? {
         id: editingVolId,
         name: volName.trim(),
-        nationalId: volNationalId.trim(),
+        nationalId: targetNationalId,
         qualification: volQual.trim(),
         specialization: volSpec.trim(),
         graduationYear: volGradYear.trim(),
@@ -258,7 +332,7 @@ export default function StaffingReportManager({
       const newTeacher: VolunteerTeacher = {
         id: `vt-${Date.now()}`,
         name: volName.trim(),
-        nationalId: volNationalId.trim(),
+        nationalId: targetNationalId,
         qualification: volQual.trim(),
         specialization: volSpec.trim(),
         graduationYear: volGradYear.trim(),
@@ -283,6 +357,7 @@ export default function StaffingReportManager({
   };
 
   const handleEditVolClick = (teacher: VolunteerTeacher) => {
+    setModalError('');
     setEditingVolId(teacher.id);
     setVolName(teacher.name);
     setVolNationalId(teacher.nationalId);
@@ -771,6 +846,11 @@ export default function StaffingReportManager({
             </h3>
 
             <form onSubmit={handleSaveCoreTeacher} className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+              {modalError && (
+                <div id="core-unique-error" className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold rounded-lg p-3 text-right">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                 <div className="space-y-1">
                   <label className="font-bold text-slate-700 block">عبد الإله/الاسم الرباعي الكامل:</label>
@@ -912,6 +992,11 @@ export default function StaffingReportManager({
             </h3>
 
             <form onSubmit={handleSaveVolTeacher} className="space-y-4 text-xs">
+              {modalError && (
+                <div id="vol-unique-error" className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold rounded-lg p-3 text-right">
+                  {modalError}
+                </div>
+              )}
               <div className="space-y-1">
                 <label className="font-bold text-slate-700 block">الاسم الرباعي الكامل للمتطوع:</label>
                 <input

@@ -5,7 +5,9 @@
 
 import React, { useState, useRef } from 'react';
 import { db } from '../lib/db';
-import { Save, ShieldAlert, Key, CloudLightning, RefreshCw, Upload, Download, CheckCircle2, Lock } from 'lucide-react';
+import { Save, ShieldAlert, Key, CloudLightning, RefreshCw, Upload, Download, CheckCircle2, Lock, Cloud, Sparkles, Check } from 'lucide-react';
+import { auth } from '../lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 
 interface SettingsPanelProps {
   onRefreshData: () => void;
@@ -23,10 +25,20 @@ export default function SettingsPanel({ onRefreshData }: SettingsPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [backupSuccess, setBackupSuccess] = useState('');
 
-  // تهيئة المدخلات بالبريد الحالي عند التحميل
+  // Firebase auth and sync states
+  const [firebaseUser, setFirebaseUser] = useState<any>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState('');
+
+  // تهيئة المدخلات بالبريد الحالي عند التحميل ومراقبة الدخول السحابي
   React.useEffect(() => {
     const creds = db.getAdminCredentials();
     setAdminEmail(creds.email);
+
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+    });
+    return () => unsubscribe();
   }, []);
 
   const handleUpdateEmail = (e: React.FormEvent) => {
@@ -114,6 +126,29 @@ export default function SettingsPanel({ onRefreshData }: SettingsPanelProps) {
     fileInputRef.current?.click();
   };
 
+  const handleManualCloudSync = async () => {
+    if (!firebaseUser) return;
+    try {
+      setSyncing(true);
+      setSyncMsg('');
+      const syncSuccess = await db.syncFromCloud();
+      if (syncSuccess) {
+        setSyncMsg('تم سحب وتحديث كافة بيانات مدارس الحد من مخزن Firestore بنجاح!');
+        onRefreshData();
+      } else {
+        setSyncMsg('سجل الغيمة غير مكتمل أو لم نصل للمخزن السحابي. جاري تهيئة ورفع البيانات المحلية حالياً...');
+        await db.seedInitialDataToCloud();
+        setSyncMsg('تم تهيئة وتأمين البيانات وتصديرها بنجاح إلى قاعدة البيانات السحابية!');
+        onRefreshData();
+      }
+    } catch (e: any) {
+      setSyncMsg('حدث خطأ أثناء الاتصال أو تحديث السحابة: ' + (e.message || String(e)));
+    } finally {
+      setSyncing(false);
+      setTimeout(() => setSyncMsg(''), 5500);
+    }
+  };
+
   return (
     <div className="space-y-6 text-right animate-fade-in" dir="rtl">
       
@@ -121,6 +156,69 @@ export default function SettingsPanel({ onRefreshData }: SettingsPanelProps) {
       <div className="border-b border-slate-200 pb-4">
         <h2 className="text-xl font-bold text-slate-900">إعدادات النظام وإدارة الحساب والبيانات</h2>
         <p className="text-xs text-slate-500 mt-1">تعديل بيانات الدخول الخاصة بمشرف مكتب التربية بالحد وتصدير أو استعادة كشوفات الأمان للقرى.</p>
+      </div>
+
+      {/* Firebase Cloud Sync Status Card */}
+      <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border border-indigo-900 rounded-3xl p-6 shadow-md relative overflow-hidden">
+        <div className="absolute top-0 left-0 translate-x-[-10%] translate-y-[-10%] opacity-10 pointer-events-none">
+          <Cloud className="w-64 h-64 text-indigo-400" />
+        </div>
+
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+          <div className="space-y-1.5 subpixel-antialiased">
+            <span className="inline-flex items-center gap-1 bg-indigo-500/20 text-indigo-200 text-[10px] font-extrabold px-2 py-0.5 rounded-full border border-indigo-400/30">
+              <Sparkles className="w-3.5 h-3.5 text-indigo-300" />
+              <span>ميزة التخزين السحابي الفعالة</span>
+            </span>
+            <h3 className="text-base font-extrabold flex items-center gap-2">
+              <Cloud className="w-5 h-5 text-indigo-300" />
+              <span>قاعدة بيانات Google Firestore الحية (europe-west2)</span>
+            </h3>
+            <p className="text-[11px] text-indigo-200 leading-5 max-w-xl">
+              تم ربط هذا النظام بنجاح بقاعدة البيانات السحابية الآمنة لمدارس مكتب الحد. يتم مزامنة كشوف المعلمين، أرشيف المعلمين، الحركة الطلابية، وحسابات الدخول تلقائياً لتمكين المدارس من تسجيل الدخول والمزامنة.
+            </p>
+          </div>
+
+          <div className="flex-shrink-0">
+            {firebaseUser ? (
+              <button
+                type="button"
+                onClick={handleManualCloudSync}
+                disabled={syncing}
+                className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs py-2.5 px-5 rounded-2xl shadow-sm hover:shadow active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                id="cloud-sync-btn-settings"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{syncing ? 'جاري المزامنة...' : 'مزامنة السحابة اليدوية الآن'}</span>
+              </button>
+            ) : (
+              <div className="bg-white/10 border border-white/10 px-4 py-3 rounded-2xl text-center md:text-right">
+                <span className="text-[10px] text-slate-300 block mb-1 font-bold">بانتظار تسجيل دخول سحابي</span>
+                <span className="text-[11px] text-indigo-200 bg-indigo-900/45 px-2 py-1 rounded-lg">يرجى تسجيل الدخول عبر Google للوصول للإحصائيات السحابية</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {firebaseUser && (
+          <div className="mt-4 pt-4 border-t border-indigo-900/30 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-indigo-200 relative z-10">
+            <div className="space-y-1">
+              <span className="text-indigo-400 block text-[10px] font-bold">الحساب السحابي النشط:</span>
+              <span className="font-mono text-white select-all">{firebaseUser.email}</span>
+            </div>
+            <div className="space-y-1">
+              <span className="text-indigo-400 block text-[10px] font-bold">معرف الهوية السحابية الوحيد (UID):</span>
+              <span className="font-mono text-white bg-slate-950/30 px-2 py-0.5 rounded select-all block break-all truncate text-[10px]">{firebaseUser.uid}</span>
+            </div>
+          </div>
+        )}
+
+        {syncMsg && (
+          <div className="mt-4 p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 rounded-xl text-[11px] flex items-center gap-1.5 font-bold relative z-10 animate-fade-in">
+            <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+            <span>{syncMsg}</span>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -170,7 +268,7 @@ export default function SettingsPanel({ onRefreshData }: SettingsPanelProps) {
           </h3>
 
           {passSuccess && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl font-bold">
+            <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-xl font-bold">
               تم تعديل رمز الدخول الإداري بنجاح. يرجى استخدام الرمز الجديد عند تسجيل دخولك المقبل.
             </div>
           )}
@@ -281,7 +379,7 @@ export default function SettingsPanel({ onRefreshData }: SettingsPanelProps) {
               <button
                 type="button"
                 onClick={triggerUploadClick}
-                className="w-full bg-indigo-600 hover:bg-indigo-750 text-white font-bold py-2 rounded-xl text-[11px] transition cursor-pointer"
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 rounded-xl text-[11px] transition cursor-pointer"
                 id="upload-backup-json-btn"
               >
                 اختر ملف الـ Backup

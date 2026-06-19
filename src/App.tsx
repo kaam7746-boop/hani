@@ -16,6 +16,8 @@ import SettingsPanel from './components/SettingsPanel';
 import SchoolLoginsManager from './components/SchoolLoginsManager';
 import SMSAndCommunications from './components/SMSAndCommunications';
 import { safeSessionStorage } from './lib/safeStorage';
+import { auth } from './lib/firebase';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 
 import {
   LayoutDashboard,
@@ -80,12 +82,23 @@ export default function App() {
     db.init();
     refreshLocalData();
     
+    // المزامنة والتحكم في جلسة عمل Firebase
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (firebaseUser) {
+        console.log("تم تأكيد دخول المستخدم سحابياً الحساب:", firebaseUser.email);
+        await db.syncFromCloud().catch(console.error);
+        refreshLocalData();
+      }
+    });
+
     // التحقق مما إذا كان المستخدم مسجلاً دخوله مسبقاً في هذه الجلسة
     const sessionSession = safeSessionStorage.getItem('alhadd_session_active');
     if (sessionSession === 'true') {
       setIsLoggedIn(true);
       loadUserInfo();
     }
+
+    return () => unsubscribe();
   }, []);
 
   const refreshLocalData = () => {
@@ -108,6 +121,7 @@ export default function App() {
     safeSessionStorage.removeItem('alhadd_session_user_name');
     safeSessionStorage.removeItem('alhadd_session_user_role');
     safeSessionStorage.removeItem('alhadd_session_school_id');
+    signOut(auth).catch(console.error);
   };
 
   const handleSelectSchoolAndTab = (schoolId: string, tab: string) => {

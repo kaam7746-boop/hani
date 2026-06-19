@@ -9,12 +9,14 @@ import {
   StaffingReport,
   StaffingReportArchive,
   MonthlyStudentReport,
-  StudentCategoryData,
   GradeCategory,
+  StudentCategoryData,
   SchoolLogin,
   SMSMessage
 } from '../types';
 import { safeLocalStorage } from './safeStorage';
+import { db as fdb, auth, handleFirestoreError, OperationType } from './firebase';
+import { collection, doc, setDoc, deleteDoc, getDocs } from 'firebase/firestore';
 
 // المفاتيح المستخدمة في LocalStorage
 const KEYS = {
@@ -34,7 +36,7 @@ export const ARABIC_MONTHS = [
   'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
 ];
 
-// البيانات الافتراضية الأولية (Seed Data) لتسهيل العرض والاستخدام الفوري
+// البيانات الافتراضية الأولية (Seed Data)
 const DEFAULT_SCHOOLS: School[] = [
   { id: 'sch-1', name: 'ثانوية الحد النموذجية للبنين', type: SchoolType.Secondary, district: 'الحد', createdAt: '2026-01-10T08:00:00Z' },
   { id: 'sch-2', name: 'مدرسة بلقيس الأساسية الثانوية للبنات', type: SchoolType.Combined, district: 'الحد', createdAt: '2026-01-12T09:30:00Z' },
@@ -43,14 +45,7 @@ const DEFAULT_SCHOOLS: School[] = [
   { id: 'sch-5', name: 'مدرسة عمر بن عبد العزيز للتعليم الأساسي والثانوي', type: SchoolType.Combined, district: 'الحد', createdAt: '2026-02-18T14:40:00Z' }
 ];
 
-const createEmptyStudentData = (): Record<GradeCategory, StudentCategoryData> => ({
-  '1-3': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 },
-  '4-6': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 },
-  '7-9': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 },
-  '10-12': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 }
-});
-
-export const db = {
+export const dbResult = {
   // تهيئة النظام بالبيانات الأساسية الافتراضية في حال كانت فارغة
   init: () => {
     if (!safeLocalStorage.getItem(KEYS.ADMIN_EMAIL)) {
@@ -69,7 +64,7 @@ export const db = {
           receiverSchoolName: 'ثانوية الحد النموذجية للبنين',
           content: 'يرجى مراجعة وتدقيق وإغلاق كشف الحركة الطلابية لشهر يونيو الجاري قبل يوم ٢٥ في الشهر لضمان رفع التقرير التجميعي للمحافظة.',
           status: 'delivered',
-          sentAt: new Date(Date.now() - 3600000 * 24).toISOString() // أمس
+          sentAt: new Date(Date.now() - 3600000 * 24).toISOString()
         }
       ];
       safeLocalStorage.setItem(KEYS.SMS_MESSAGES, JSON.stringify(defaultSMS));
@@ -155,7 +150,6 @@ export const db = {
       ];
       safeLocalStorage.setItem(KEYS.STAFFING_REPORTS, JSON.stringify(initialStaffingReports));
       
-      // تهيئة الأرشيفات التاريخية الأولية
       const initialArchives: StaffingReportArchive[] = [
         {
           id: 'arc-1',
@@ -190,7 +184,6 @@ export const db = {
       ];
       safeLocalStorage.setItem(KEYS.STAFFING_ARCHIVES, JSON.stringify(initialArchives));
 
-      // تهيئة بعض التقارير الشهرية للطلاب لقيم توضيحية أولية
       const initialStudentReports: MonthlyStudentReport[] = [
         {
           id: 'stud-rep-1',
@@ -206,7 +199,7 @@ export const db = {
             '1-3': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 },
             '4-6': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 },
             '7-9': { currentMale: 0, currentFemale: 0, incomingMale: 0, incomingFemale: 0, outgoingMale: 0, outgoingFemale: 0, dropoutMale: 0, dropoutFemale: 0 },
-            '10-12': { currentMale: 154, currentFemale: 0, incomingMale: 4, incomingFemale: 0, outgoingMale: 2, outgoingFemale: 0, dropoutMale: 1, dropoutFemale: 0 } // مدرسة ثانوية للبنين
+            '10-12': { currentMale: 154, currentFemale: 0, incomingMale: 4, incomingFemale: 0, outgoingMale: 2, outgoingFemale: 0, dropoutMale: 1, dropoutFemale: 0 }
           }
         },
         {
@@ -231,6 +224,106 @@ export const db = {
     }
   },
 
+  // --- دالة المزامنة السحابية للبيانات بالكامل من Firestore عند الدخول ---
+  syncFromCloud: async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    try {
+      console.log("Starting master synchronization with Cloud Firestore...");
+      
+      const schoolsSnap = await getDocs(collection(fdb, 'schools')).catch(e => handleFirestoreError(e, OperationType.LIST, 'schools'));
+      if (schoolsSnap && !schoolsSnap.empty) {
+        const schoolsData = schoolsSnap.docs.map(doc => doc.data() as School);
+        safeLocalStorage.setItem(KEYS.SCHOOLS, JSON.stringify(schoolsData));
+      }
+
+      const staffingSnap = await getDocs(collection(fdb, 'staffingReports')).catch(e => handleFirestoreError(e, OperationType.LIST, 'staffingReports'));
+      if (staffingSnap && !staffingSnap.empty) {
+        const staffingData = staffingSnap.docs.map(doc => doc.data() as StaffingReport);
+        safeLocalStorage.setItem(KEYS.STAFFING_REPORTS, JSON.stringify(staffingData));
+      }
+
+      const archivesSnap = await getDocs(collection(fdb, 'staffingArchives')).catch(e => handleFirestoreError(e, OperationType.LIST, 'staffingArchives'));
+      if (archivesSnap && !archivesSnap.empty) {
+        const archivesData = archivesSnap.docs.map(doc => doc.data() as StaffingReportArchive);
+        safeLocalStorage.setItem(KEYS.STAFFING_ARCHIVES, JSON.stringify(archivesData));
+      }
+
+      const studentSnap = await getDocs(collection(fdb, 'studentReports')).catch(e => handleFirestoreError(e, OperationType.LIST, 'studentReports'));
+      if (studentSnap && !studentSnap.empty) {
+        const studentData = studentSnap.docs.map(doc => doc.data() as MonthlyStudentReport);
+        safeLocalStorage.setItem(KEYS.STUDENT_REPORTS, JSON.stringify(studentData));
+      }
+
+      const loginsSnap = await getDocs(collection(fdb, 'schoolLogins')).catch(e => handleFirestoreError(e, OperationType.LIST, 'schoolLogins'));
+      if (loginsSnap && !loginsSnap.empty) {
+        const loginsData = loginsSnap.docs.map(doc => doc.data() as SchoolLogin);
+        safeLocalStorage.setItem(KEYS.SCHOOL_LOGINS, JSON.stringify(loginsData));
+      }
+
+      const smsSnap = await getDocs(collection(fdb, 'smsMessages')).catch(e => handleFirestoreError(e, OperationType.LIST, 'smsMessages'));
+      if (smsSnap && !smsSnap.empty) {
+        const smsData = smsSnap.docs.map(doc => doc.data() as SMSMessage);
+        safeLocalStorage.setItem(KEYS.SMS_MESSAGES, JSON.stringify(smsData));
+      }
+
+      return true;
+    } catch (error) {
+      console.error("Cloud synchronization encountered errors, falling back safely:", error);
+      return false;
+    }
+  },
+
+  // --- دالة فحص وتأمين وجود الحساب الإداري في Firestore ومزامنة البيانات الأولية إليه ---
+  seedInitialDataToCloud: async (): Promise<void> => {
+    if (!auth.currentUser) return;
+    try {
+      console.log("Seeding local database schemas to the Cloud Firestore context...");
+      // تزامن المدارس
+      const localSchools = dbResult.getSchools();
+      for (const sch of localSchools) {
+        await setDoc(doc(fdb, 'schools', sch.id), sch).catch(e => handleFirestoreError(e, OperationType.CREATE, `schools/${sch.id}`));
+      }
+      // تزامن تقارير القوى الوظيفية
+      const localStaffing = dbResult.getStaffingReports();
+      for (const rep of localStaffing) {
+        await setDoc(doc(fdb, 'staffingReports', rep.id), rep).catch(e => handleFirestoreError(e, OperationType.CREATE, `staffingReports/${rep.id}`));
+      }
+      // أرشيف الهياكل الوظيفية
+      const localArchives = dbResult.getStaffingArchives();
+      for (const arc of localArchives) {
+        await setDoc(doc(fdb, 'staffingArchives', arc.id), arc).catch(e => handleFirestoreError(e, OperationType.CREATE, `staffingArchives/${arc.id}`));
+      }
+      // حركة الطلاب الشهرية
+      const localStudents = dbResult.getStudentReports();
+      for (const rep of localStudents) {
+        await setDoc(doc(fdb, 'studentReports', rep.id), rep).catch(e => handleFirestoreError(e, OperationType.CREATE, `studentReports/${rep.id}`));
+      }
+      // حسابات دخول المدارس
+      const localLogins = dbResult.getSchoolLogins();
+      for (const log of localLogins) {
+        await setDoc(doc(fdb, 'schoolLogins', log.id), log).catch(e => handleFirestoreError(e, OperationType.CREATE, `schoolLogins/${log.id}`));
+      }
+      // الرسائل النصية
+      const localSMS = dbResult.getSMSMessages();
+      for (const sms of localSMS) {
+        await setDoc(doc(fdb, 'smsMessages', sms.id), sms).catch(e => handleFirestoreError(e, OperationType.CREATE, `smsMessages/${sms.id}`));
+      }
+      // إرسال كائن ملف الإداري لخدمة lookup
+      const adminCreds = dbResult.getAdminCredentials();
+      await setDoc(doc(fdb, 'users', auth.currentUser.uid), {
+        id: auth.currentUser.uid,
+        name: 'قسم الإحصاء والبيانات (مشرف)',
+        email: auth.currentUser.email || adminCreds.email,
+        role: 'مكتب التربية',
+        createdAt: new Date().toISOString()
+      }).catch(e => handleFirestoreError(e, OperationType.CREATE, `users/${auth.currentUser?.uid}`));
+
+      console.log("Cloud Seeding completed successfully!");
+    } catch (e) {
+      console.warn("Seeding process skipped or not fully allowed by active security rules:", e);
+    }
+  },
+
   // --- إدارة الحساب وإعدادات تسجيل الدخول ---
   getAdminCredentials: () => {
     return {
@@ -242,6 +335,16 @@ export const db = {
   updateAdminCredentials: (email: string, passwordHash: string) => {
     safeLocalStorage.setItem(KEYS.ADMIN_EMAIL, email);
     safeLocalStorage.setItem(KEYS.ADMIN_PASSWORD, passwordHash);
+
+    if (auth.currentUser) {
+      setDoc(doc(fdb, 'users', auth.currentUser.uid), {
+        id: auth.currentUser.uid,
+        name: 'قسم الإحصاء والبيانات (مشرف)',
+        email: email,
+        role: 'مكتب التربية',
+        createdAt: new Date().toISOString()
+      }, { merge: true }).catch(e => handleFirestoreError(e, OperationType.UPDATE, `users/${auth.currentUser?.uid}`));
+    }
     return true;
   },
 
@@ -252,7 +355,7 @@ export const db = {
   },
 
   saveSchool: (school: Omit<School, 'id' | 'createdAt'>): School => {
-    const schools = db.getSchools();
+    const schools = dbResult.getSchools();
     const newSchool: School = {
       ...school,
       id: `sch-${Date.now()}`,
@@ -260,36 +363,57 @@ export const db = {
     };
     schools.push(newSchool);
     safeLocalStorage.setItem(KEYS.SCHOOLS, JSON.stringify(schools));
+    
+    // المزامنة مع Firestore إن وجد اتصال مستخدم
+    if (auth.currentUser) {
+      setDoc(doc(fdb, 'schools', newSchool.id), newSchool)
+        .catch(e => handleFirestoreError(e, OperationType.CREATE, `schools/${newSchool.id}`));
+    }
+
     return newSchool;
   },
 
   updateSchool: (id: string, name: string, type: SchoolType): boolean => {
-    const schools = db.getSchools();
+    const schools = dbResult.getSchools();
     const index = schools.findIndex(s => s.id === id);
     if (index !== -1) {
       schools[index].name = name;
       schools[index].type = type;
       safeLocalStorage.setItem(KEYS.SCHOOLS, JSON.stringify(schools));
 
-      // تحديث أسماء المدارس في سجلات الطلاب الشهرية والأرشفة لمطابقة تغييرات الاسم
-      const studentReports = db.getStudentReports();
+      const updatedSchool = schools[index];
+      if (auth.currentUser) {
+        setDoc(doc(fdb, 'schools', id), updatedSchool)
+          .catch(e => handleFirestoreError(e, OperationType.UPDATE, `schools/${id}`));
+      }
+
+      // تحديت أسماء المدارس في سجلات الطلاب
+      const studentReports = dbResult.getStudentReports();
       let changedReports = false;
       studentReports.forEach(r => {
         if (r.schoolId === id) {
           r.schoolName = name;
           changedReports = true;
+          if (auth.currentUser) {
+            setDoc(doc(fdb, 'studentReports', r.id), r)
+              .catch(e => handleFirestoreError(e, OperationType.UPDATE, `studentReports/${r.id}`));
+          }
         }
       });
       if (changedReports) {
         safeLocalStorage.setItem(KEYS.STUDENT_REPORTS, JSON.stringify(studentReports));
       }
 
-      const staffingArchives = db.getStaffingArchives();
+      const staffingArchives = dbResult.getStaffingArchives();
       let changedArchives = false;
       staffingArchives.forEach(a => {
         if (a.schoolId === id) {
           a.schoolName = name;
           changedArchives = true;
+          if (auth.currentUser) {
+            setDoc(doc(fdb, 'staffingArchives', a.id), a)
+              .catch(e => handleFirestoreError(e, OperationType.UPDATE, `staffingArchives/${a.id}`));
+          }
         }
       });
       if (changedArchives) {
@@ -302,49 +426,69 @@ export const db = {
   },
 
   deleteSchool: (id: string): boolean => {
-    const schools = db.getSchools();
+    const schools = dbResult.getSchools();
     const filtered = schools.filter(s => s.id !== id);
     safeLocalStorage.setItem(KEYS.SCHOOLS, JSON.stringify(filtered));
 
+    if (auth.currentUser) {
+      deleteDoc(doc(fdb, 'schools', id))
+        .catch(e => handleFirestoreError(e, OperationType.DELETE, `schools/${id}`));
+    }
+
     // لحذف التقارير المرتبطة بالمدارس عند حذفها منعاً للمشاكل
-    const reports = db.getStaffingReports();
+    const reports = dbResult.getStaffingReports();
     const filteredReports = reports.filter(r => r.schoolId !== id);
     safeLocalStorage.setItem(KEYS.STAFFING_REPORTS, JSON.stringify(filteredReports));
+    reports.forEach(r => {
+      if (r.schoolId === id && auth.currentUser) {
+        deleteDoc(doc(fdb, 'staffingReports', r.id))
+          .catch(e => handleFirestoreError(e, OperationType.DELETE, `staffingReports/${r.id}`));
+      }
+    });
 
-    const archives = db.getStaffingArchives();
+    const archives = dbResult.getStaffingArchives();
     const filteredArchives = archives.filter(a => a.schoolId !== id);
     safeLocalStorage.setItem(KEYS.STAFFING_ARCHIVES, JSON.stringify(filteredArchives));
+    archives.forEach(a => {
+      if (a.schoolId === id && auth.currentUser) {
+        deleteDoc(doc(fdb, 'staffingArchives', a.id))
+          .catch(e => handleFirestoreError(e, OperationType.DELETE, `staffingArchives/${a.id}`));
+      }
+    });
 
-    const studentReps = db.getStudentReports();
+    const studentReps = dbResult.getStudentReports();
     const filteredStudentReps = studentReps.filter(sr => sr.schoolId !== id);
     safeLocalStorage.setItem(KEYS.STUDENT_REPORTS, JSON.stringify(filteredStudentReps));
+    studentReps.forEach(sr => {
+      if (sr.schoolId === id && auth.currentUser) {
+        deleteDoc(doc(fdb, 'studentReports', sr.id))
+          .catch(e => handleFirestoreError(e, OperationType.DELETE, `studentReports/${sr.id}`));
+      }
+    });
 
     return true;
   },
 
-  // --- إدارة تقارير القوى الوظيفية (المعلمين) مع تفعيل الأرشفة التلقائية ---
+  // --- إدارة تقارير القوى الوظيفية ---
   getStaffingReports: (): StaffingReport[] => {
     const list = safeLocalStorage.getItem(KEYS.STAFFING_REPORTS);
     return list ? JSON.parse(list) : [];
   },
 
   getStaffingReportForSchool: (schoolId: string): StaffingReport | null => {
-    const reports = db.getStaffingReports();
+    const reports = dbResult.getStaffingReports();
     return reports.find(r => r.schoolId === schoolId) || null;
   },
 
   saveStaffingReport: (reportData: Omit<StaffingReport, 'id' | 'updatedAt'>): StaffingReport => {
-    const reports = db.getStaffingReports();
-    const schools = db.getSchools();
+    const reports = dbResult.getStaffingReports();
+    const schools = dbResult.getSchools();
     const schoolName = schools.find(s => s.id === reportData.schoolId)?.name || 'مدرسة غير معروفة';
-    
-    // للبحث عن تقرير قديم وتوفير نسخة الأرشفة التاريخية تلقائياً
     const oldReportIndex = reports.findIndex(r => r.schoolId === reportData.schoolId);
     
     if (oldReportIndex !== -1) {
       const oldReport = reports[oldReportIndex];
       
-      // حفظ نسخة الأرشفة التاريخية للتقرير السابق تلقائيا
       const archive: StaffingReportArchive = {
         id: `arc-${Date.now()}`,
         reportId: oldReport.id,
@@ -357,9 +501,8 @@ export const db = {
         educationalStructure: JSON.parse(JSON.stringify(oldReport.educationalStructure)),
       };
       
-      db.saveStaffingArchive(archive);
+      dbResult.saveStaffingArchive(archive);
 
-      // تحديث التقرير الحالي
       const updatedReport: StaffingReport = {
         ...reportData,
         id: oldReport.id,
@@ -367,9 +510,14 @@ export const db = {
       };
       reports[oldReportIndex] = updatedReport;
       safeLocalStorage.setItem(KEYS.STAFFING_REPORTS, JSON.stringify(reports));
+
+      if (auth.currentUser) {
+        setDoc(doc(fdb, 'staffingReports', updatedReport.id), updatedReport)
+          .catch(e => handleFirestoreError(e, OperationType.UPDATE, `staffingReports/${updatedReport.id}`));
+      }
+
       return updatedReport;
     } else {
-      // إنشاء تقرير لأول مرة للمدرسة
       const newReport: StaffingReport = {
         ...reportData,
         id: `rep-${Date.now()}`,
@@ -377,27 +525,38 @@ export const db = {
       };
       reports.push(newReport);
       safeLocalStorage.setItem(KEYS.STAFFING_REPORTS, JSON.stringify(reports));
+
+      if (auth.currentUser) {
+        setDoc(doc(fdb, 'staffingReports', newReport.id), newReport)
+          .catch(e => handleFirestoreError(e, OperationType.CREATE, `staffingReports/${newReport.id}`));
+      }
+
       return newReport;
     }
   },
 
-  // --- القوى الوظيفية (أرشيف الهياكل السابقة) ---
+  // --- أرشيف الهياكل السابقة ---
   getStaffingArchives: (): StaffingReportArchive[] => {
     const list = safeLocalStorage.getItem(KEYS.STAFFING_ARCHIVES);
     return list ? JSON.parse(list) : [];
   },
 
   getStaffingArchivesForSchool: (schoolId: string): StaffingReportArchive[] => {
-    const archives = db.getStaffingArchives();
+    const archives = dbResult.getStaffingArchives();
     return archives
       .filter(a => a.schoolId === schoolId)
       .sort((a, b) => new Date(b.archivedAt).getTime() - new Date(a.archivedAt).getTime());
   },
 
   saveStaffingArchive: (archive: StaffingReportArchive) => {
-    const archives = db.getStaffingArchives();
+    const archives = dbResult.getStaffingArchives();
     archives.push(archive);
     safeLocalStorage.setItem(KEYS.STAFFING_ARCHIVES, JSON.stringify(archives));
+
+    if (auth.currentUser) {
+      setDoc(doc(fdb, 'staffingArchives', archive.id), archive)
+        .catch(e => handleFirestoreError(e, OperationType.CREATE, `staffingArchives/${archive.id}`));
+    }
   },
 
   // --- تقرير الحركة الطلابية والإحصاء الشهري ---
@@ -407,11 +566,10 @@ export const db = {
   },
 
   getStudentReportsForSchool: (schoolId: string): MonthlyStudentReport[] => {
-    const reports = db.getStudentReports();
+    const reports = dbResult.getStudentReports();
     return reports
       .filter(r => r.schoolId === schoolId)
       .sort((a, b) => {
-        // ترتيب تنازلي بناء على أحدث شهر وسنة
         if (a.year !== b.year) return b.year - a.year;
         return b.month - a.month;
       });
@@ -424,13 +582,10 @@ export const db = {
     academicYear: string,
     data: Record<GradeCategory, StudentCategoryData>
   ): MonthlyStudentReport => {
-    const reports = db.getStudentReports();
-    const schools = db.getSchools();
+    const reports = dbResult.getStudentReports();
+    const schools = dbResult.getSchools();
     const schoolName = schools.find(s => s.id === schoolId)?.name || 'مدرسة غير معروفة';
-    
     const monthName = ARABIC_MONTHS[month - 1];
-    
-    // التحقق مما إذا كان هناك تقرير موجود مسبقاً لهذا الشهر لإعادة الكتابة عليه أو أرشفته (دائماً يحفظ كنسخة مستقلة)
     const existingIndex = reports.findIndex(r => r.schoolId === schoolId && r.year === year && r.month === month);
     
     const newReport: MonthlyStudentReport = {
@@ -443,7 +598,7 @@ export const db = {
       academicYear,
       createdAt: new Date().toISOString(),
       data,
-      isLocked: true // شريطة الأرشفة: يُحفظ مقفلاً كنسخة مستقلة ومغلقة لكل شهر
+      isLocked: true
     };
 
     if (existingIndex !== -1) {
@@ -453,17 +608,23 @@ export const db = {
     }
 
     safeLocalStorage.setItem(KEYS.STUDENT_REPORTS, JSON.stringify(reports));
+
+    if (auth.currentUser) {
+      setDoc(doc(fdb, 'studentReports', newReport.id), newReport)
+        .catch(e => handleFirestoreError(e, OperationType.CREATE, `studentReports/${newReport.id}`));
+    }
+
     return newReport;
   },
 
-  // --- إدارة بيانات دخول وحسابات المدارس ---
+  // --- حسابات دخول المدارس ---
   getSchoolLogins: (): SchoolLogin[] => {
     const list = safeLocalStorage.getItem(KEYS.SCHOOL_LOGINS);
     return list ? JSON.parse(list) : [];
   },
 
   saveSchoolLogin: (loginData: Omit<SchoolLogin, 'id' | 'createdAt'>): SchoolLogin => {
-    const logins = db.getSchoolLogins();
+    const logins = dbResult.getSchoolLogins();
     const newLogin: SchoolLogin = {
       ...loginData,
       id: `login-${Date.now()}`,
@@ -471,11 +632,17 @@ export const db = {
     };
     logins.push(newLogin);
     safeLocalStorage.setItem(KEYS.SCHOOL_LOGINS, JSON.stringify(logins));
+
+    if (auth.currentUser) {
+      setDoc(doc(fdb, 'schoolLogins', newLogin.id), newLogin)
+        .catch(e => handleFirestoreError(e, OperationType.CREATE, `schoolLogins/${newLogin.id}`));
+    }
+
     return newLogin;
   },
 
   updateSchoolLogin: (id: string, updatedData: Partial<SchoolLogin>): boolean => {
-    const logins = db.getSchoolLogins();
+    const logins = dbResult.getSchoolLogins();
     const index = logins.findIndex(l => l.id === id);
     if (index !== -1) {
       logins[index] = {
@@ -483,53 +650,76 @@ export const db = {
         ...updatedData
       };
       safeLocalStorage.setItem(KEYS.SCHOOL_LOGINS, JSON.stringify(logins));
+
+      if (auth.currentUser) {
+        setDoc(doc(fdb, 'schoolLogins', id), logins[index], { merge: true })
+          .catch(e => handleFirestoreError(e, OperationType.UPDATE, `schoolLogins/${id}`));
+      }
+
       return true;
     }
     return false;
   },
 
   deleteSchoolLogin: (id: string): boolean => {
-    const logins = db.getSchoolLogins();
+    const logins = dbResult.getSchoolLogins();
     const filtered = logins.filter(l => l.id !== id);
     safeLocalStorage.setItem(KEYS.SCHOOL_LOGINS, JSON.stringify(filtered));
+
+    if (auth.currentUser) {
+      deleteDoc(doc(fdb, 'schoolLogins', id))
+        .catch(e => handleFirestoreError(e, OperationType.DELETE, `schoolLogins/${id}`));
+    }
+
     return true;
   },
 
-  // --- إدارة الرسائل النصية الموجهة للمدارس ---
+  // --- إدارة الرسائل النصية ---
   getSMSMessages: (): SMSMessage[] => {
     const list = safeLocalStorage.getItem(KEYS.SMS_MESSAGES);
     return list ? JSON.parse(list) : [];
   },
 
   saveSMSMessage: (smsData: Omit<SMSMessage, 'id' | 'sentAt'>): SMSMessage => {
-    const messages = db.getSMSMessages();
+    const messages = dbResult.getSMSMessages();
     const newMsg: SMSMessage = {
       ...smsData,
       id: `sms-${Date.now()}`,
       sentAt: new Date().toISOString()
     };
-    messages.unshift(newMsg); // إدراج في المقدمة لعرض الأحدث أولاً
+    messages.unshift(newMsg);
     safeLocalStorage.setItem(KEYS.SMS_MESSAGES, JSON.stringify(messages));
+
+    if (auth.currentUser) {
+      setDoc(doc(fdb, 'smsMessages', newMsg.id), newMsg)
+        .catch(e => handleFirestoreError(e, OperationType.CREATE, `smsMessages/${newMsg.id}`));
+    }
+
     return newMsg;
   },
 
   deleteSMSMessage: (id: string): boolean => {
-    const messages = db.getSMSMessages();
+    const messages = dbResult.getSMSMessages();
     const filtered = messages.filter(m => m.id !== id);
     safeLocalStorage.setItem(KEYS.SMS_MESSAGES, JSON.stringify(filtered));
+
+    if (auth.currentUser) {
+      deleteDoc(doc(fdb, 'smsMessages', id))
+        .catch(e => handleFirestoreError(e, OperationType.DELETE, `smsMessages/${id}`));
+    }
+
     return true;
   },
 
-  // --- استيراد وتصدير قاعدة البيانات بالكامل لضمان الأمان والنسخ الاحتياطي ---
   getCompleteData: (): string => {
     const backupData = {
-      schools: db.getSchools(),
-      staffingReports: db.getStaffingReports(),
-      staffingArchives: db.getStaffingArchives(),
-      studentReports: db.getStudentReports(),
-      schoolLogins: db.getSchoolLogins(),
-      smsMessages: db.getSMSMessages(),
-      adminSettings: db.getAdminCredentials()
+      schools: dbResult.getSchools(),
+      staffingReports: dbResult.getStaffingReports(),
+      staffingArchives: dbResult.getStaffingArchives(),
+      studentReports: dbResult.getStudentReports(),
+      schoolLogins: dbResult.getSchoolLogins(),
+      smsMessages: dbResult.getSMSMessages(),
+      adminSettings: dbResult.getAdminCredentials()
     };
     return JSON.stringify(backupData, null, 2);
   },
@@ -548,6 +738,12 @@ export const db = {
           safeLocalStorage.setItem(KEYS.ADMIN_EMAIL, parsed.adminSettings.email);
           safeLocalStorage.setItem(KEYS.ADMIN_PASSWORD, parsed.adminSettings.password);
         }
+
+        // إرجاع التزامن مع السحابة بشكل نشط
+        if (auth.currentUser) {
+          dbResult.seedInitialDataToCloud().catch(console.error);
+        }
+
         return true;
       }
     } catch (e) {
@@ -556,3 +752,5 @@ export const db = {
     return false;
   }
 };
+
+export const db = dbResult;

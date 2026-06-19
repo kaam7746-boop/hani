@@ -1,0 +1,123 @@
+rules_version = '2';
+service cloudfire.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Catch-all Default-Deny Security rule
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL SECURITY HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Check if the current authenticated user is the designated school director or education office admin
+    function isSystemAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'kaam7746@gmail.com' ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'مكتب التربية')
+      );
+    }
+
+    function isValidId(id) {
+       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- ENTITY MATCH RULES ---
+
+    // 1. Schools Collection rules
+    match /schools/{schoolId} {
+      allow read: if isSignedIn();
+      allow create: if isSystemAdmin() && isValidId(schoolId) && 
+                      incoming().keys().hasAll(['id', 'name', 'type', 'district', 'createdAt']) &&
+                      incoming().keys().size() == 5 &&
+                      incoming().name is string && incoming().name.size() >= 3 && incoming().name.size() <= 150 &&
+                      incoming().type in ['basic', 'secondary', 'combined'] &&
+                      incoming().district == 'الحد';
+      allow update: if isSystemAdmin() && 
+                      incoming().name is string && incoming().name.size() >= 3 && incoming().name.size() <= 150 &&
+                      incoming().type in ['basic', 'secondary', 'combined'] &&
+                      incoming().id == existing().id &&
+                      incoming().createdAt == existing().createdAt;
+      allow delete: if isSystemAdmin();
+    }
+
+    // 2. Staffing Reports Collection rules
+    match /staffingReports/{reportId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(reportId) &&
+                      incoming().keys().hasAll(['id', 'schoolId', 'academicYear', 'updatedAt', 'employeeProfile', 'adminStructure', 'educationalStructure']) &&
+                      incoming().keys().size() == 7 &&
+                      (isSystemAdmin() || incoming().schoolId == request.auth.uid) &&
+                      exists(/databases/$(database)/documents/schools/$(incoming().schoolId));
+      allow update: if isSignedIn() &&
+                      (isSystemAdmin() || existing().schoolId == request.auth.uid) &&
+                      incoming().id == existing().id &&
+                      incoming().schoolId == existing().schoolId;
+      allow delete: if isSystemAdmin();
+    }
+
+    // 3. Historical Archives Collection rules
+    match /staffingArchives/{archiveId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(archiveId) &&
+                      (isSystemAdmin() || incoming().schoolId == request.auth.uid) &&
+                      incoming().keys().hasAll(['id', 'reportId', 'schoolId', 'schoolName', 'academicYear', 'archivedAt', 'employeeProfile', 'adminStructure', 'educationalStructure']) &&
+                      incoming().keys().size() == 9;
+      allow update, delete: if isSystemAdmin(); // Archives are immutable for regular school users
+    }
+
+    // 4. Monthly Student Reports Collection rules
+    match /studentReports/{reportId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(reportId) &&
+                      incoming().keys().hasAll(['id', 'schoolId', 'schoolName', 'year', 'month', 'monthName', 'academicYear', 'createdAt', 'data', 'isLocked']) &&
+                      incoming().keys().size() == 10 &&
+                      (isSystemAdmin() || incoming().schoolId == request.auth.uid) &&
+                      incoming().year >= 2020 &&
+                      incoming().month >= 1 && incoming().month <= 12;
+      allow update: if isSignedIn() &&
+                      (isSystemAdmin() || (existing().schoolId == request.auth.uid && existing().isLocked == false)) &&
+                      incoming().id == existing().id &&
+                      incoming().schoolId == existing().schoolId;
+      allow delete: if isSystemAdmin();
+    }
+
+    // 5. School Logins Collection rules (for backward Compatibility and local auth reference)
+    match /schoolLogins/{loginId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSystemAdmin() || (isSignedIn() && request.auth.uid == loginId);
+      allow delete: if isSystemAdmin();
+    }
+
+    // 6. SMS Messages Collection rules
+    match /smsMessages/{messageId} {
+      allow read: if isSignedIn() && (isSystemAdmin() || resource.data.schoolId == request.auth.uid);
+      allow create: if isSignedIn() && (isSystemAdmin() || incoming().schoolId == request.auth.uid) &&
+                      incoming().keys().hasAll(['id', 'senderName', 'receiverPhone', 'receiverSchoolName', 'content', 'status', 'sentAt']) &&
+                      incoming().content.size() <= 1000;
+      allow update, delete: if isSystemAdmin();
+    }
+
+    // 7. Users Collection rules
+    match /users/{userId} {
+      allow read: if isSignedIn() && (isSystemAdmin() || request.auth.uid == userId);
+      allow create, update: if isSignedIn() && (isSystemAdmin() || request.auth.uid == userId);
+      allow delete: if isSystemAdmin();
+    }
+  }
+}
