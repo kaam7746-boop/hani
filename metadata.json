@@ -1,0 +1,6 @@
+{
+  "name": "Al-Hadd School Statistics System",
+  "description": "Statistics and reporting management system for Al-Hadd education office, with staffing and student tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
